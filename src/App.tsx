@@ -4,7 +4,11 @@
  */
 
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { AccessGate, formatUtcTimestamp } from './components/AccessGate';
+import {
+  AccessGate,
+  ExpiredDomainNotice,
+  formatUtcTimestamp,
+} from './components/AccessGate';
 import { ActiveAgentSuiteTab } from './components/ActiveAgentSuiteTab';
 import { BusinessCaseRoiTab } from './components/BusinessCaseRoiTab';
 import { ExecutiveFaqTab } from './components/ExecutiveFaqTab';
@@ -29,7 +33,11 @@ import {
   saveCmsConfigLocal,
 } from './config/briefingConfig';
 import { CanonicalAgent } from './data/canonicalAgents';
-import { isFortifaiEmail, logPortalEvent } from './lib/supabase';
+import {
+  isFortifaiEmail,
+  logPortalEvent,
+  verifyDomainAccess,
+} from './lib/supabase';
 
 // Lazily loaded ONLY when __AISTUDIO_CMS_ENABLED__ is true (inside Google AI Studio).
 // When the ZIP is downloaded and built for Git (Vercel / Netlify / Cloudflare / overview.fortifai.io),
@@ -152,7 +160,52 @@ export default function App() {
     loadInitialSession()
   );
   const [forceGatePreview, setForceGatePreview] = useState<boolean>(false);
+  const [expiredGateNotice, setExpiredGateNotice] =
+    useState<ExpiredDomainNotice | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('walkthrough');
+
+  // Re-verify cached external session against 14-day domain policy on mount
+  useEffect(() => {
+    if (!session || isFortifaiEmail(session.email)) {
+      return;
+    }
+    let cancelled = false;
+    void verifyDomainAccess(session.email, false).then((res) => {
+      if (cancelled || !res) return;
+      if (res.allowed === false) {
+        const domain =
+          res.domain || session.email.split('@')[1] || 'enterprise';
+        try {
+          window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+        } catch {}
+        setExpiredGateNotice({
+          domain,
+          reason: res.reason === 'REVOKED' ? 'REVOKED' : 'EXPIRED',
+          expiresAt: res.expires_at,
+        });
+        setSession(null);
+      } else if (
+        typeof res.days_remaining === 'number' &&
+        res.days_remaining !== session.daysRemaining
+      ) {
+        const refreshed: AuthenticatedSession = {
+          ...session,
+          daysRemaining: res.days_remaining,
+          expiresAt: res.expires_at ?? session.expiresAt,
+        };
+        setSession(refreshed);
+        try {
+          window.sessionStorage.setItem(
+            SESSION_STORAGE_KEY,
+            JSON.stringify(refreshed)
+          );
+        } catch {}
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.email]);
 
   const latestConfigRef = useRef<BriefingCmsConfig>(initialCms.config);
   const cmsRevisionRef = useRef<number>(initialCms.revision);

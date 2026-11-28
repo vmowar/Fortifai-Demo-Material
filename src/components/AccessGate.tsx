@@ -1,14 +1,22 @@
 import React, { useState } from 'react';
-import { AlertCircle, CheckCircle2, ShieldCheck } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, Mail, ShieldCheck } from 'lucide-react';
+import { logPortalEvent, verifyDomainAccess } from '../lib/supabase';
 import {
   AuthenticatedSession,
   BriefingCmsConfig,
 } from '../config/briefingConfig';
 import { FortifaiLogo } from './FortifaiLogo';
 
+export interface ExpiredDomainNotice {
+  domain: string;
+  reason: 'EXPIRED' | 'REVOKED';
+  expiresAt?: string;
+}
+
 interface AccessGateProps {
   gateConfig: BriefingCmsConfig['gate'];
   onAuthenticated: (session: AuthenticatedSession) => void;
+  initialExpiredNotice?: ExpiredDomainNotice | null;
 }
 
 export function formatUtcTimestamp(date: Date): string {
@@ -19,6 +27,7 @@ export function formatUtcTimestamp(date: Date): string {
 export const AccessGate: React.FC<AccessGateProps> = ({
   gateConfig,
   onAuthenticated,
+  initialExpiredNotice = null,
 }) => {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -27,11 +36,14 @@ export const AccessGate: React.FC<AccessGateProps> = ({
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [expiredNotice, setExpiredNotice] =
+    useState<ExpiredDomainNotice | null>(initialExpiredNotice);
 
   const isInternal = email.trim().toLowerCase().endsWith('@fortifai.io');
 
-  const unlockPortal = () => {
+  const unlockPortal = async () => {
     setErrorMessage(null);
+    setExpiredNotice(null);
 
     const trimmedName = name.trim();
     const trimmedEmail = email.trim().toLowerCase();
@@ -121,6 +133,28 @@ export const AccessGate: React.FC<AccessGateProps> = ({
 
     setIsSubmitting(true);
 
+    const domainCheck = await verifyDomainAccess(trimmedEmail, true);
+    if (domainCheck && domainCheck.allowed === false) {
+      const blockedDomain = domainCheck.domain || emailDomain;
+      const reason = domainCheck.reason === 'REVOKED' ? 'REVOKED' : 'EXPIRED';
+      void logPortalEvent(
+        {
+          name: trimmedName,
+          email: trimmedEmail,
+          accessCode: normalizedCode,
+        },
+        'DOMAIN_EXPIRED_BLOCKED',
+        `${reason}:${blockedDomain}`
+      );
+      setExpiredNotice({
+        domain: blockedDomain,
+        reason,
+        expiresAt: domainCheck.expires_at,
+      });
+      setIsSubmitting(false);
+      return;
+    }
+
     const now = new Date();
     const sessionPayload: AuthenticatedSession = {
       name: trimmedName,
@@ -129,6 +163,10 @@ export const AccessGate: React.FC<AccessGateProps> = ({
       accessCode: normalizedCode,
       timestamp: now.toISOString(),
       formattedTimestamp: formatUtcTimestamp(now),
+      ...(domainCheck?.expires_at ? { expiresAt: domainCheck.expires_at } : {}),
+      ...(typeof domainCheck?.days_remaining === 'number'
+        ? { daysRemaining: domainCheck.days_remaining }
+        : {}),
     };
 
     onAuthenticated(sessionPayload);
@@ -136,7 +174,7 @@ export const AccessGate: React.FC<AccessGateProps> = ({
 
   const validateAndSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    unlockPortal();
+    void unlockPortal();
   };
 
   return (
@@ -184,6 +222,43 @@ export const AccessGate: React.FC<AccessGateProps> = ({
           <div className="mt-4 inline-flex items-center gap-2 rounded-[8px] bg-[#E8F0F8] border border-[#6699CC]/45 px-3 py-1.5 font-mono-tabular text-[12px] font-medium tracking-[0.04em] text-[#163B66]">
             <CheckCircle2 className="w-4 h-4 text-[#163B66] shrink-0" />
             <span>Internal Fortifai Team — Direct Access Enabled</span>
+          </div>
+        )}
+
+        {/* 14-Day Domain Window Expired / Revoked Notice */}
+        {expiredNotice && (
+          <div
+            role="alert"
+            className="mt-4 rounded-[12px] bg-[#FEF7EC] border border-[#F5D0A9] p-4 space-y-2"
+          >
+            <div className="flex items-center gap-2 text-[14.5px] font-semibold text-[#7C2D12]">
+              <Clock className="w-4 h-4 text-[#B45309] shrink-0" />
+              <span>
+                {expiredNotice.reason === 'REVOKED'
+                  ? 'Corporate Domain Access Paused'
+                  : '14-Day Briefing Window Concluded'}
+              </span>
+            </div>
+            <p className="text-[14px] leading-[1.55] text-[#78350F]">
+              Evaluation access for{' '}
+              <span className="font-mono-tabular font-semibold">
+                @{expiredNotice.domain}
+              </span>{' '}
+              {expiredNotice.expiresAt
+                ? `concluded on ${new Date(expiredNotice.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}. `
+                : 'has concluded. '}
+              Contact Fortifai to extend your team&apos;s evaluation window or
+              transition to the Post-NDA Interactive Cockpit.
+            </p>
+            <div className="pt-1">
+              <a
+                href={`mailto:varun@fortifai.io?subject=${encodeURIComponent(`Extend Fortifai Overview Access - @${expiredNotice.domain}`)}`}
+                className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#163B66] hover:underline"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>Request Access Extension →</span>
+              </a>
+            </div>
           </div>
         )}
 
@@ -248,7 +323,7 @@ export const AccessGate: React.FC<AccessGateProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && isInternal) {
                     e.preventDefault();
-                    unlockPortal();
+                    void unlockPortal();
                   }
                 }}
                 className="w-full h-[42px] rounded-[8px] border border-[#D1D5DB] bg-[#FFFFFF] px-3.5 text-[14.5px] text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:outline-none focus:border-[#163B66] focus:ring-2 focus:ring-[#163B66]/15"
@@ -356,7 +431,9 @@ export const AccessGate: React.FC<AccessGateProps> = ({
             className="w-full h-[44px] rounded-[10px] bg-[#163B66] hover:bg-[#2E5A8A] active:bg-[#163B66] text-[#FFFFFF] text-[14.5px] font-medium tracking-[-0.01em] transition-colors cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#163B66] focus-visible:ring-offset-2"
           >
             <span>
-              {isInternal
+              {isSubmitting
+                ? 'Verifying Domain Access...'
+                : isInternal
                 ? 'Enter Portal Directly →'
                 : gateConfig.submitButtonLabel}
             </span>

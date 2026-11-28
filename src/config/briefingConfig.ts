@@ -43,6 +43,8 @@ export interface AuthenticatedSession {
   timestamp: string;
   formattedTimestamp: string;
   hideHeaderIdentity?: boolean;
+  expiresAt?: string;
+  daysRemaining?: number;
 }
 
 export interface DataRoomTab {

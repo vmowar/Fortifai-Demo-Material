@@ -79,6 +79,21 @@ export const FloatingHeader: React.FC<FloatingHeaderProps> = ({
             </span>
           )}
 
+          {!isFortifaiInternal &&
+            typeof user.daysRemaining === 'number' &&
+            user.daysRemaining > 0 && (
+              <span
+                title={
+                  user.expiresAt
+                    ? `14-day evaluation window expires on ${new Date(user.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
+                    : '14-day evaluation access window'
+                }
+                className="hidden md:inline-flex items-center rounded-[6px] bg-[#E8F0F8] border border-[#6699CC]/40 px-2.5 py-1 font-mono-tabular text-[11.5px] font-medium tracking-[0.03em] text-[#163B66] whitespace-nowrap"
+              >
+                Access: {user.daysRemaining}d left
+              </span>
+            )}
+
           {showLiveCmsButton && (
             <button
               type="button"

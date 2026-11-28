@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
 import {
+  DomainAccessWindowRow,
   PortalAccessLogRow,
   isFortifaiEmail,
   supabase,
@@ -87,6 +88,14 @@ export const UserLoginsAdminTab: React.FC<UserLoginsAdminTabProps> = ({
   const [eventFilter, setEventFilter] = useState<EventFilter>('ALL');
   const [accessCodeFilter, setAccessCodeFilter] = useState<string>('ALL');
 
+  // 14-day domain window controls
+  const [domainWindows, setDomainWindows] = useState<DomainAccessWindowRow[]>(
+    []
+  );
+  const [domainsLoading, setDomainsLoading] = useState<boolean>(false);
+  const [newDomainInput, setNewDomainInput] = useState<string>('');
+  const [domainActionBusy, setDomainActionBusy] = useState<string | null>(null);
+
   const verifiedAdminEmail = useMemo(() => {
     const email = supabaseSession?.user?.email ?? '';
     return isFortifaiEmail(email) ? email.toLowerCase() : null;
@@ -133,6 +142,98 @@ export const UserLoginsAdminTab: React.FC<UserLoginsAdminTabProps> = ({
     };
   }, []);
 
+  const fetchDomainWindows = useCallback(async () => {
+    if (!verifiedAdminEmail) return;
+    setDomainsLoading(true);
+    try {
+      const { data } = await supabase
+        .from('domain_access_windows')
+        .select('*')
+        .order('expires_at', { ascending: true })
+        .limit(200);
+      setDomainWindows((data as DomainAccessWindowRow[] | null) ?? []);
+    } catch {
+      // Non-blocking if SQL table not yet initialized
+    } finally {
+      setDomainsLoading(false);
+    }
+  }, [verifiedAdminEmail]);
+
+  const handleExtendDomain = async (row: DomainAccessWindowRow) => {
+    if (!verifiedAdminEmail) return;
+    setDomainActionBusy(row.company_domain);
+    try {
+      const baseMs = Math.max(Date.now(), new Date(row.expires_at).getTime());
+      const nextExpires = new Date(
+        baseMs + 14 * 24 * 60 * 60 * 1000
+      ).toISOString();
+      await supabase
+        .from('domain_access_windows')
+        .update({
+          expires_at: nextExpires,
+          is_revoked: false,
+          extended_count: (row.extended_count || 0) + 1,
+          updated_by: verifiedAdminEmail,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('company_domain', row.company_domain);
+      await fetchDomainWindows();
+    } finally {
+      setDomainActionBusy(null);
+    }
+  };
+
+  const handleToggleRevokeDomain = async (row: DomainAccessWindowRow) => {
+    if (!verifiedAdminEmail) return;
+    setDomainActionBusy(row.company_domain);
+    try {
+      await supabase
+        .from('domain_access_windows')
+        .update({
+          is_revoked: !row.is_revoked,
+          updated_by: verifiedAdminEmail,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('company_domain', row.company_domain);
+      await fetchDomainWindows();
+    } finally {
+      setDomainActionBusy(null);
+    }
+  };
+
+  const handlePreApproveDomain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verifiedAdminEmail) return;
+    const cleaned = newDomainInput
+      .trim()
+      .toLowerCase()
+      .replace(/^.*@/, '')
+      .replace(/[^a-z0-9.-]/g, '');
+    if (!cleaned || !cleaned.includes('.') || cleaned === 'fortifai.io') return;
+    setDomainActionBusy(cleaned);
+    try {
+      const nowIso = new Date().toISOString();
+      const expIso = new Date(
+        Date.now() + 14 * 24 * 60 * 60 * 1000
+      ).toISOString();
+      await supabase.from('domain_access_windows').upsert(
+        {
+          company_domain: cleaned,
+          first_accessed_at: nowIso,
+          expires_at: expIso,
+          is_revoked: false,
+          updated_by: verifiedAdminEmail,
+          updated_at: nowIso,
+        },
+        { onConflict: 'company_domain' }
+      );
+      setNewDomainInput('');
+      await fetchDomainWindows();
+    } finally {
+      setDomainActionBusy(null);
+    }
+  };
+
   const fetchAuditLogs = useCallback(async () => {
     if (!verifiedAdminEmail) return;
     setLogsLoading(true);
@@ -163,8 +264,9 @@ export const UserLoginsAdminTab: React.FC<UserLoginsAdminTabProps> = ({
   useEffect(() => {
     if (verifiedAdminEmail) {
       void fetchAuditLogs();
+      void fetchDomainWindows();
     }
-  }, [verifiedAdminEmail, fetchAuditLogs]);
+  }, [verifiedAdminEmail, fetchAuditLogs, fetchDomainWindows]);
 
   const handlePasswordSignIn = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();

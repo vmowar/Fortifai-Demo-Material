@@ -10,7 +10,31 @@ const supabaseAnonKey =
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-export type PortalEventType = 'GATE_LOGIN' | 'TAB_VIEW' | 'ROI_SIMULATION';
+export type PortalEventType =
+  | 'GATE_LOGIN'
+  | 'TAB_VIEW'
+  | 'ROI_SIMULATION'
+  | 'DOMAIN_EXPIRED_BLOCKED';
+
+export interface DomainAccessWindowRow {
+  company_domain: string;
+  first_accessed_at: string;
+  expires_at: string;
+  is_revoked: boolean;
+  extended_count: number;
+  updated_by: string | null;
+  updated_at: string;
+}
+
+export interface DomainVerificationResult {
+  allowed: boolean;
+  reason?: 'INVALID_EMAIL' | 'NOT_REGISTERED' | 'REVOKED' | 'EXPIRED';
+  domain?: string;
+  internal?: boolean;
+  first_accessed_at?: string;
+  expires_at?: string;
+  days_remaining?: number;
+}
 
 export interface PortalAccessLogRow {
   id: string | number;
@@ -66,5 +90,30 @@ export async function logPortalEvent(
     });
   } catch {
     // Fail silently so UX never blocks
+  }
+}
+
+export async function verifyDomainAccess(
+  email: string,
+  registerIfNew: boolean
+): Promise<DomainVerificationResult | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) {
+    return { allowed: false, reason: 'INVALID_EMAIL' };
+  }
+  if (isFortifaiEmail(normalized)) {
+    return { allowed: true, domain: 'fortifai.io', internal: true };
+  }
+  try {
+    const { data, error } = await supabase.rpc('verify_domain_access', {
+      p_email: normalized,
+      p_register_if_new: registerIfNew,
+    });
+    if (error || !data) {
+      return null;
+    }
+    return data as DomainVerificationResult;
+  } catch {
+    return null;
   }
 }
